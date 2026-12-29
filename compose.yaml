@@ -75,6 +75,9 @@ services:
     build:
       context: .
       dockerfile: appointment-service/Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/hospital
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hospital-local}
     ports:
       - "127.0.0.1:8081:8081"
     depends_on:
