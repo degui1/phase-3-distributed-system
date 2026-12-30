@@ -1,17 +1,20 @@
 package br.com.fiap.hospital.appointment;
 
-import br.com.fiap.hospital.appointment.application.AppointmentService;
-import br.com.fiap.hospital.appointment.application.AppointmentStore;
-import br.com.fiap.hospital.appointment.application.UserDirectory;
-import br.com.fiap.hospital.appointment.domain.ClinicalRecord;
-import br.com.fiap.hospital.appointment.domain.Role;
-import br.com.fiap.hospital.appointment.domain.User;
+import br.com.fiap.hospital.appointment.application.repository.AppointmentRepository;
+import br.com.fiap.hospital.appointment.application.repository.UserRepository;
+import br.com.fiap.hospital.appointment.application.usecase.AppointmentUseCase;
+import br.com.fiap.hospital.appointment.domain.entity.ClinicalRecord;
+import br.com.fiap.hospital.appointment.domain.entity.Role;
+import br.com.fiap.hospital.appointment.domain.exception.ConflictException;
+import br.com.fiap.hospital.appointment.domain.services.AppointmentService;
+import br.com.fiap.hospital.appointment.infra.database.repository.AppointmentJpaRepository;
+import br.com.fiap.hospital.appointment.infra.database.repository.ClinicalRecordJpaRepository;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
@@ -19,34 +22,36 @@ import org.springframework.web.context.WebApplicationContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import static br.com.fiap.hospital.appointment.domain.Appointment.Status.*;
+import static br.com.fiap.hospital.appointment.domain.entity.Appointment.Status.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
 class AppointmentFlowTest {
     private static final Instant SLOT = Instant.parse("2099-01-01T15:00:00Z");
-    @Autowired UserDirectory users;
-    @Autowired AppointmentStore store;
-    @Autowired AppointmentService service;
-    @Autowired JdbcTemplate db;
+    @Autowired UserRepository users;
+    @Autowired AppointmentRepository store;
+    @Autowired AppointmentUseCase service;
+    @Autowired AppointmentJpaRepository appointments;
+    @Autowired ClinicalRecordJpaRepository records;
     @Autowired WebApplicationContext context;
-    private User doctor;
-    private User nurse;
+    private static final long DOCTOR = 1;
+    private static final long NURSE = 2;
     private MockMvc mvc;
 
     @BeforeEach
     void prepare() {
-        db.update("DELETE FROM clinical_record");
-        db.update("DELETE FROM appointment");
-        doctor = users.findById(1).orElseThrow();
-        nurse = users.findById(2).orElseThrow();
-        mvc = MockMvcBuilders.webAppContextSetup(context).build();
+        records.deleteAllInBatch();
+        appointments.deleteAllInBatch();
+        mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     }
 
     @Test
@@ -63,54 +68,57 @@ class AppointmentFlowTest {
         var create = """
                 {"doctorId":1,"patientId":3,"nurseId":2,"startsAt":"2099-01-01T15:00:00Z"}
                 """;
-        mvc.perform(post("/appointments").principal(nurse::email).contentType("application/json").content(create))
+        mvc.perform(post("/appointments").with(user("2")).contentType("application/json").content(create))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("SCHEDULED"));
-        mvc.perform(post("/appointments").principal(doctor::email).contentType("application/json").content(create))
+        mvc.perform(post("/appointments").with(user("1")).contentType("application/json").content(create))
                 .andExpect(status().isConflict());
-        mvc.perform(post("/appointments").principal(() -> "patient@example.test")
+        mvc.perform(post("/appointments").with(user("3"))
                 .contentType("application/json").content(create)).andExpect(status().isForbidden());
-        service.create(doctor, 4, 5, null, SLOT);
-        mvc.perform(get("/appointments").principal(() -> "patient@example.test"))
+        service.create(DOCTOR, 4, 5, null, SLOT);
+        mvc.perform(get("/appointments").with(user("3")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].patientId").value(3));
-        mvc.perform(get("/appointments?patientId=5").principal(() -> "patient@example.test"))
+        mvc.perform(get("/appointments?patientId=5").with(user("3")))
                 .andExpect(status().isForbidden());
     }
 
     @Test
     void validatesParticipants() {
-        assertThatIllegalArgumentException().isThrownBy(() -> service.create(nurse, 2, 3, null, SLOT));
-        assertThatIllegalArgumentException().isThrownBy(() -> service.create(nurse, 1, 2, null, SLOT));
-        assertThatIllegalArgumentException().isThrownBy(() -> service.create(nurse, 1, 3, 5L, SLOT));
+        assertThatIllegalArgumentException().isThrownBy(() -> service.create(NURSE, 2, 3, null, SLOT));
+        assertThatIllegalArgumentException().isThrownBy(() -> service.create(NURSE, 1, 2, null, SLOT));
+        assertThatIllegalArgumentException().isThrownBy(() -> service.create(NURSE, 1, 3, 5L, SLOT));
     }
 
     @Test
     void rollsBackConflictingRescheduleAndPreservesHistory() {
-        var original = service.create(nurse, 1, 3, 2L, SLOT);
+        var original = service.create(NURSE, 1, 3, 2L, SLOT);
         var later = SLOT.plusSeconds(3600);
-        var busy = service.create(doctor, 4, 3, null, later);
-        assertThatThrownBy(() -> service.reschedule(nurse, original.id(), later, null))
+        var busy = service.create(DOCTOR, 4, 3, null, later);
+        assertThatThrownBy(() -> service.reschedule(NURSE, original.id(), later, null))
                 .isInstanceOf(DuplicateKeyException.class);
         assertThat(store.find(original.id())).contains(original);
-        service.cancel(doctor, busy.id());
-        var replacement = service.reschedule(nurse, original.id(), later, 4L);
+        service.cancel(DOCTOR, busy.id());
+        var replacement = service.reschedule(NURSE, original.id(), later, 4L);
         assertThat(replacement.previousId()).isEqualTo(original.id());
         assertThat(store.find(original.id()).orElseThrow().status()).isEqualTo(RESCHEDULED);
-        service.create(doctor, 1, 3, null, SLOT);
+        service.create(DOCTOR, 1, 3, null, SLOT);
         assertThat(store.list(3L)).hasSize(4);
     }
 
     @Test
     void onlyTheAssignedDoctorCanWriteTheRecord() {
-        var appointment = service.create(nurse, 1, 3, 2L, SLOT);
+        var appointment = service.create(NURSE, 1, 3, 2L, SLOT);
         var atStart = new AppointmentService(users, store, Clock.fixed(SLOT, ZoneOffset.UTC));
         var notes = new ClinicalRecord("Initial", null, null);
         var other = users.findById(4).orElseThrow();
-        assertThatThrownBy(() -> atStart.complete(other, appointment.id(), notes)).isInstanceOf(SecurityException.class);
-        assertThat(atStart.complete(doctor, appointment.id(), notes).status()).isEqualTo(COMPLETED);
-        assertThatThrownBy(() -> atStart.editRecord(nurse, appointment.id(), notes)).isInstanceOf(SecurityException.class);
-        atStart.editRecord(doctor, appointment.id(), new ClinicalRecord("Updated", null, "Private"));
-        assertThat(db.queryForObject("SELECT diagnosis FROM clinical_record", String.class)).isEqualTo("Updated");
+        assertThatThrownBy(() -> atStart.complete(other.id(), appointment.id(), notes)).isInstanceOf(SecurityException.class);
+        assertThat(atStart.complete(DOCTOR, appointment.id(), notes).status()).isEqualTo(COMPLETED);
+        assertThatThrownBy(() -> atStart.editRecord(NURSE, appointment.id(), notes)).isInstanceOf(SecurityException.class);
+        atStart.editRecord(DOCTOR, appointment.id(), new ClinicalRecord("Updated", null, "Private"));
+        var saved = records.findById(appointment.id()).orElseThrow();
+        assertThat(saved.getDiagnosis()).isEqualTo("Updated");
+        assertThat(saved.getInternalNotes()).isEqualTo("Private");
+        assertThat(saved.getPrescriptions()).isEmpty();
     }
 
     @Test
@@ -118,6 +126,28 @@ class AppointmentFlowTest {
         race(1, 5, SLOT);
         race(4, 3, SLOT.plusSeconds(3600));
         assertThat(store.list(null)).hasSize(2);
+    }
+
+    @Test
+    void onlyOneConcurrentCancellationCanCloseTheAppointment() throws Exception {
+        var original = service.create(NURSE, 1, 3, null, SLOT);
+        var cancelled = original.transition(CANCELLED, SLOT.minusSeconds(1));
+        var gate = new CyclicBarrier(2);
+        Callable<Boolean> cancel = () -> {
+            gate.await(5, TimeUnit.SECONDS);
+            try {
+                store.transition(cancelled);
+                return true;
+            } catch (ConflictException alreadyClosed) {
+                return false;
+            }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(cancel);
+            var second = pool.submit(cancel);
+            assertThat(first.get(10, TimeUnit.SECONDS)).isNotEqualTo(second.get(10, TimeUnit.SECONDS));
+        }
+        assertThat(store.find(original.id())).contains(cancelled);
     }
 
     private void race(long doctorId, long patientId, Instant start) throws Exception {
@@ -132,7 +162,7 @@ class AppointmentFlowTest {
     private boolean reserve(CyclicBarrier gate, long doctorId, long patientId, Instant start) throws Exception {
         gate.await(5, TimeUnit.SECONDS);
         try {
-            service.create(nurse, doctorId, patientId, null, start);
+            service.create(NURSE, doctorId, patientId, null, start);
             return true;
         } catch (DuplicateKeyException conflict) {
             return false;
