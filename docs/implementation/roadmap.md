@@ -25,6 +25,16 @@ Estimativa de 84 horas disponíveis. A proposta reserva 66 horas para trabalho p
 | 2 · 5h | Parent POM, três aplicações, módulo grpc-contracts vazio, Dockerfiles e Compose | Revisar conexões e definir configurações específicas das tecnologias | Build na raiz e por serviço, infraestrutura isolada e três aplicações iniciam |
 | 3 · 6h | Entidades e dados fictícios de seed | Spring Security, JWT e regras de acesso | RF01 e casos básicos de RF02 no Postman |
 
+### Pendências do dia 3 — Autorização por perfil (RF02)
+
+O JWT já inclui os nomes dos perfis no claim `roles`.
+
+- [ ] Corrigir a validação de `expirationSeconds` em `JwtProperties`. Usar restrições compatíveis com `Duration`, definir a duração nos testes e confirmar a inicialização do Spring.
+- [ ] Converter `roles` em autoridades `ROLE_*` com `JwtGrantedAuthoritiesConverter` e `JwtAuthenticationConverter` na cadeia do Spring Security.
+- [ ] Aplicar as permissões por perfil sem remover as verificações de vínculo e autoria do domínio.
+- [ ] Testar tokens com um e vários perfis, acesso permitido, autenticação ausente (401) e perfil sem permissão (403). Confirmar que um paciente não consulta a agenda de outro.
+- [ ] Definir como os serviços devem tratar uma revogação de perfil enquanto um token anterior ainda for válido.
+
 ## Fluxos de ponta a ponta
 
 | Dia | Assistente | Aluno | Evidência de conclusão |

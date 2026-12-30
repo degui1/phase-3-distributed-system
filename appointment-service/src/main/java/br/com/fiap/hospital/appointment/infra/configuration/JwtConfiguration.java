@@ -1,6 +1,8 @@
 package br.com.fiap.hospital.appointment.infra.configuration;
 
+import br.com.fiap.hospital.appointment.infra.configuration.properties.JwtProperties;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -11,15 +13,15 @@ import javax.crypto.spec.SecretKeySpec;
 import java.util.Base64;
 
 @Configuration
+@EnableConfigurationProperties(JwtProperties.class)
 public class JwtConfiguration {
     @Bean()
     public SecretKey secretKey(
-            @Value("${security.jwt.secret}")
-            String base64secret
+            JwtProperties properties
     ) {
         byte[] keyBytes = Base64
             .getDecoder()
-            .decode(base64secret);
+            .decode(properties.secret());
 
         if (keyBytes.length < 32) {
             throw new IllegalStateException("JWT secret must have at least 32 bytes");
