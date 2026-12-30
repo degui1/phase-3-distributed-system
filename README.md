@@ -4,11 +4,15 @@ FIAP Postgraduate Java Architecture and Development · Phase 3 Tech Challenge
 
 The goal is to let doctors and nurses manage appointments, give patients access to their own records, and send reminders when appointments change. This single-hospital exercise focuses on distributed systems, authorization and failure recovery. Use fictional data only.
 
-**Current milestone — appointment foundation.** Appointment exposes scheduling and clinical write routes backed by JDBC. Authentication is the next exercise. History and Notification currently expose health routes only. A health response confirms application liveness.
+**Current milestone — appointment foundation.** Appointment exposes scheduling and clinical write routes backed by Spring Data JPA. Bearer authentication is configured. The login endpoint is still pending. History and Notification currently expose health routes only. A health response confirms application liveness.
 
 ## Run locally
 
 Run commands from the repository root. Use Docker Desktop with Linux containers or Docker Engine with Compose v2 and BuildKit. The first build needs access to the image registry and Maven Central. The full stack includes Cassandra and Kafka, so allow additional time for the first startup.
+
+### Appointment runtime settings
+
+Set `SECURITY_JWT_SECRET` (Base64 encoding of at least 32 random bytes) and `SECURITY_JWT_ISSUER` in your IDE run configuration or shell before starting Appointment. For Compose, supply them through the shell or a local, untracked `.env` file. Tests use separate fixture values. Keep runtime secrets out of version control.
 
 ### Option 1 — Run everything in Docker
 
@@ -17,7 +21,7 @@ docker compose --profile apps up -d --build
 docker compose --profile apps ps
 ```
 
-Wait for the databases and broker to become healthy. Check the applications using the links below or run:
+Wait for the databases and broker to become healthy. The three health routes are public. Check the applications using the links below or run:
 
 ```sh
 curl http://localhost:8081/health
@@ -25,10 +29,10 @@ curl http://localhost:8082/health
 curl http://localhost:8083/health
 ```
 
-Example response from the first service:
+Example response from the history service:
 
 ```json
-{"status":"UP","service":"appointment-service"}
+{"status":"UP","service":"history-service"}
 ```
 
 To inspect a startup failure or stop the stack while keeping the named volumes:
@@ -93,9 +97,17 @@ The schema and demo accounts are initialized on startup. These accounts share th
 | 4 | dual@example.test | DOCTOR, PATIENT |
 | 5 | patient2@example.test | PATIENT |
 
-**Your integration point** is [UserDirectory](appointment-service/src/main/java/br/com/fiap/hospital/appointment/application/UserDirectory.java). The JDBC adapter already supports lookup by email, roles and password hash. The [controller](appointment-service/src/main/java/br/com/fiap/hospital/appointment/adapters/in/web/AppointmentController.java) expects an authenticated principal whose name is the account email. There is no login or token handling yet. Requests to `GET /appointments` without a principal return 401. Tests supply a principal through MockMvc only.
+**Follow a request.** The package structure follows the Phase 2 project. Start with the HTTP route and follow these classes in order.
 
-The next exercise is to add Spring Security and JWT. Keep health public, implement login for the seeded accounts and verify the difference between an unauthenticated call and a forbidden operation. Check that a patient cannot see another patient's schedule. Keep signing keys and passwords out of responses and logs.
+1. [AppointmentController](appointment-service/src/main/java/br/com/fiap/hospital/appointment/infra/http/controllers/AppointmentController.java) reads the numeric ID from the authenticated principal and receives the request DTO.
+2. [AppointmentUseCase](appointment-service/src/main/java/br/com/fiap/hospital/appointment/application/usecase/AppointmentUseCase.java) defines the operations exposed to the controller.
+3. [AppointmentService](appointment-service/src/main/java/br/com/fiap/hospital/appointment/domain/services/AppointmentService.java) implements that contract. It loads the actor through [UserRepository](appointment-service/src/main/java/br/com/fiap/hospital/appointment/application/repository/UserRepository.java) and checks permissions.
+4. [AppointmentPersistenceAdapter](appointment-service/src/main/java/br/com/fiap/hospital/appointment/infra/database/adapters/AppointmentPersistenceAdapter.java) implements the application repository through [AppointmentJpaRepository](appointment-service/src/main/java/br/com/fiap/hospital/appointment/infra/database/repository/AppointmentJpaRepository.java). Mappers translate between Java domain records and JPA entity classes.
+5. [AppointmentResponseMapper](appointment-service/src/main/java/br/com/fiap/hospital/appointment/infra/http/mapper/AppointmentResponseMapper.java) builds the JSON response DTO.
+
+The bearer subject must be the numeric account ID. Login by email still belongs in the authentication flow. The appointment tests exercise the security filters with test principals. They do not issue tokens.
+
+The next exercise is to implement login for the seeded accounts and verify the difference between an unauthenticated call and a forbidden operation. Check that a patient cannot see another patient's schedule. Keep signing keys and passwords out of responses and logs.
 
 | Method and path | Input | Result |
 | --- | --- | --- |
@@ -107,11 +119,11 @@ The next exercise is to add Spring Security and JWT. Keep health public, impleme
 | POST /appointments/{id}/complete | diagnosis, optional prescriptions and internalNotes | Completed appointment and clinical record |
 | PUT /appointments/{id}/clinical-record | Same clinical fields | Updated record, HTTP 204 |
 
-Use ISO 8601 instants such as `2099-01-01T15:00:00Z`. A slot starts on a whole UTC hour and lasts one hour. The database enforces separate doctor and patient reservations. A failed replacement rolls back both changes. Clinical records stay out of the schedule responses.
+Use ISO 8601 instants such as `2099-01-01T15:00:00Z`. A slot starts on a whole UTC hour and lasts one hour. Hibernate validates the tables defined in `schema.sql` at startup. The database enforces separate doctor and patient reservations. A conditional JPQL update allows only one transition out of SCHEDULED. A failed replacement rolls back both changes. Clinical records stay out of the schedule responses.
 
 ## Architecture and technology choices
 
-Java 21, Spring Boot 4.1.3 and Maven form the build foundation. The root POM aggregates three executable services and a shared `grpc-contracts` library. Each service has its own Dockerfile and packages for domain, application, adapters and infrastructure. The shared library is reserved for Protocol Buffers and generated gRPC types. Business rules stay in their owning service.
+Java 21, Spring Boot 4.1.3 and Maven form the build foundation. The root POM aggregates three executable services and a shared `grpc-contracts` library. Each service has its own Dockerfile and packages for domain, application and infrastructure (infra). The shared library is reserved for Protocol Buffers and generated gRPC types. Business rules stay in their owning service.
 
 ### Target architecture
 
@@ -153,7 +165,7 @@ PostgreSQL uses database and user `hospital`. Set `POSTGRES_PASSWORD` before fir
 
 ## Known gaps and trade-offs
 
-- **Current scope.** Login, JWT, GraphQL, gRPC, messaging, MongoDB and Cassandra adapters, reminder processing and the Postman collection are pending. H2 tests do not verify PostgreSQL concurrency behavior.
+- **Current scope.** Login, GraphQL, gRPC, messaging, MongoDB and Cassandra adapters, reminder processing and the Postman collection are pending. H2 tests do not verify PostgreSQL concurrency behavior.
 - **Event publication.** The planned PostgreSQL commit and Kafka publish are separate. Exhausted retries can leave the clinical view stale or reminders missing. A transactional outbox is deferred.
 - **Authorization and availability.** If the appointment service cannot confirm a required clinical relationship, the planned behavior is to deny access. Independently authorized GraphQL fields may still return partial data.
 - **Reminder delivery.** The exercise simulates delivery in logs. A crash after logging and before recording success can cause duplicates. Cancellation can still race with the final check.

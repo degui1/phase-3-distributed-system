@@ -17,18 +17,26 @@ flowchart TD
     N --> L[Log de envio]
 ```
 
-## Clean Architecture nos três serviços
+## Estrutura interna dos serviços
 
-Cada aplicação organiza as responsabilidades em pacotes internos. As dependências do código apontam para dentro. A proposta mantém os quatro módulos Maven já definidos.
+O projeto segue a organização do phase-2-data-guardian. Para entender o fluxo, acompanhe a criação de uma consulta pelo Appointment Service.
 
-| Pacote proposto | Responsabilidade |
+| Pacote | Exemplo e responsabilidade |
 |---|---|
-| domain | Entidades, objetos de valor e regras do próprio serviço em Java puro |
-| application | Casos de uso, entradas, saídas e interfaces necessárias para acessar recursos externos |
-| adapters | Controllers, resolvers, consumidores, implementações de persistência e clientes externos. Traduzem os formatos externos para os modelos internos e vice-versa |
-| infrastructure | Inicialização, composição dos componentes, configuração do Spring e dos protocolos |
+| infra.http.controllers | AppointmentController recebe o DTO e encaminha o ID do usuário autenticado. |
+| infra.http.dto.request.appointment | CreateAppointmentRequest representa o corpo HTTP. |
+| application.usecase | AppointmentUseCase define as operações disponíveis. |
+| domain.services | AppointmentService implementa o caso de uso, carrega o ator por ID e verifica as permissões. |
+| domain.entity e domain.exception | Appointment controla as transições. As exceções descrevem falhas de negócio. |
+| application.repository | AppointmentRepository e UserRepository definem o acesso aos dados. |
+| infra.database.adapters | AppointmentPersistenceAdapter implementa AppointmentRepository e delimita as transações de remarcação e conclusão. |
+| infra.database.repository | AppointmentJpaRepository, UserJpaRepository e ClinicalRecordJpaRepository usam Spring Data JPA. |
+| infra.database.entity e infra.database.mapper | Classes JPA representam tabelas. Os mapeadores fazem a conversão entre persistência e domínio. |
+| infra.http.mapper e infra.http.dto.response | AppointmentResponseMapper produz o DTO que o controller devolve. |
+| infra.http.exception | CustomControllerAdvice traduz erros em respostas HTTP. |
+| infra.configuration | AppointmentConfiguration liga a interface à implementação. SecurityConfiguration e JwtConfiguration configuram a segurança. |
 
-Exemplo de revisão para o agendamento: o caso de uso de remarcação deve ser testável com substitutos em memória para as dependências externas. O domínio desconhece Kafka, JPA e Protobuf. Classes geradas por grpc-contracts permanecem na borda de cada aplicação. O módulo de contratos continua sendo uma biblioteca.
+As classes de domínio e os contratos de aplicação são Java puro. User e Appointment são records de domínio. UserJpaEntity e AppointmentJpaEntity são classes de persistência, como na fase 2. O Hibernate valida as tabelas criadas pelo schema.sql. A atualização por JPQL exige o estado SCHEDULED para evitar duas transições concorrentes. As restrições de unicidade continuam protegendo cada horário de médico e paciente. History e Notification seguem a mesma convenção nos pacotes já existentes e receberão os adaptadores próprios de cada tecnologia conforme os exercícios avançarem.
 
 ## Organização do build
 
